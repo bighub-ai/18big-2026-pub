@@ -18,6 +18,7 @@ from datetime import datetime, timedelta
 from faker import Faker
 
 from eshop.config import settings
+from eshop.datagen.project import generate_project_sources
 
 
 def _writer(path, header):
@@ -115,6 +116,9 @@ def generate_all() -> dict[str, int]:
             w.writerow(row)
     f.close()
     counts["payments"] = len(payments)
+
+    # --- reviews.csv + returns.csv (final project), derived from the orders above ---
+    counts.update(generate_project_sources())
 
     return counts
 

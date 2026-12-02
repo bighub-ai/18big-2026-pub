@@ -28,6 +28,7 @@ import polars as pl
 import polars.selectors as cs
 from dagster import (
     AssetCheckResult,
+    AssetChecksDefinition,
     AssetExecutionContext,
     AssetKey,
     AssetSpec,
@@ -155,7 +156,7 @@ class BronzeConfig(Config):
 @asset(
     # Bronze reads the raw sources, so it depends on raw_data. A RetryPolicy re-runs the asset on
     # transient failures (network, locks) – ingestion is idempotent, so retries are safe.
-    # TODO(9): declare that `bronze` depends on `raw_data`
+    deps=[raw_data],
     retry_policy=RetryPolicy(max_retries=2, delay=5, backoff=Backoff.EXPONENTIAL),  # 5 s, 10 s
     group_name="ingest",
 )
@@ -177,16 +178,34 @@ def bronze(context: AssetExecutionContext, config: BronzeConfig) -> MaterializeR
     )
 
 
-@asset_check(asset=bronze, blocking=True)
-def customers_contract(context) -> AssetCheckResult:
-    """The customers data still matches its contract (contracts/customers.yml, session 8).
+def contract_check(contract_file: Path) -> AssetChecksDefinition:
+    """A blocking check on `bronze`: the Bronze table still matches its contract (session 8).
 
     Checked where data enters the lakehouse: if a source drifts, nothing downstream runs, and
     Silver/Gold keep yesterday's good data instead of being rebuilt from a broken input.
     """
-    contract = load_contract(REPO_ROOT / "contracts" / "customers.yml")
-    df = pl.read_parquet(settings.bronze_dir / "customers" / "data.parquet")
-    # TODO(9): validate `df` against `contract` (S8) and return an AssetCheckResult
+    table = contract_file.stem  # contracts/customers.yml → Bronze table `customers`
+
+    @asset_check(asset=bronze, name=f"{table}_contract", blocking=True,
+                 description=f"Bronze `{table}` matches contracts/{table}.yml")
+    def _check(context) -> AssetCheckResult:
+        contract = load_contract(contract_file)
+        df = pl.read_parquet(settings.bronze_dir / table / "data.parquet")
+        result = validate_contract(df, contract)
+        return AssetCheckResult(
+            passed=result["ok"],
+            metadata={
+                "owner": contract["owner"],
+                "missing": ", ".join(result["missing"]) or "–",
+                "type_mismatches": str(result["type_mismatches"] or "–"),
+            },
+        )
+
+    return _check
+
+
+# One check per contract: adding contracts/<table>.yml is all it takes to guard a new source.
+contract_checks = [contract_check(f) for f in sorted((REPO_ROOT / "contracts").glob("*.yml"))]
 
 
 # --- Silver ---------------------------------------------------------------------------------------
@@ -198,14 +217,15 @@ def customers_contract(context) -> AssetCheckResult:
         AssetSpec(
             # dbt names the asset of a source `silver.<table>` (_sources.yml) ["silver", <table>].
             # Using the same key here is all it takes to wire the dbt models to these assets.
-            # TODO(9): the asset key of this Silver table, matching dbt's source key
-            # TODO(9): every Silver table depends on the `bronze` asset
+            key=["silver", table],
+            deps=[bronze],
             automation_condition=AUTO,
-            group_name="silver",
+                group_name="silver",
         )
         for table in SILVER_TABLES
     ]
 )
+
 def silver(context: AssetExecutionContext):
     """Clean, validate and quarantine → Silver Delta tables."""
     results = build_silver()
@@ -296,13 +316,15 @@ def dbt_models(context: AssetExecutionContext, dbt: DbtCliResource):
 all_assets = [raw_data, bronze, silver, dbt_models]
 # The serving layer (KV store + ODS) arrives in session 12, in dagster_project/serving.py.
 # TODO(12): import the `serving` asset and add it to `all_assets`
-all_checks = [customers_contract]
+all_checks = contract_checks
 resources = {
     "dbt": DbtCliResource(project_dir=DBT_PROJECT, dbt_executable=DBT_EXECUTABLE)
 }
 
 pipeline_job = define_asset_job("eshop_pipeline", selection="*")
-# TODO(9): schedule the pipeline every day at 04:00 Prague time (cron: minute hour * * *)
+daily_schedule = ScheduleDefinition(
+    job=pipeline_job, cron_schedule="0 4 * * *", execution_timezone="Europe/Prague"
+)
 
 ingest_job = define_asset_job("ingest_new_orders", selection=[bronze])
 

@@ -23,8 +23,9 @@ You fill in the `# TODO`s in `dagster_project/definitions.py` – wire the graph
 3. Give each Silver table the asset key `["silver", <table>]`. That is the key dagster-dbt gives
    the dbt source `silver.<table>`, so matching it wires all dbt models to Silver automatically.
 4. Schedule the pipeline daily at 04:00 Prague time (`cron_schedule`, `execution_timezone`).
-5. **(harder)** Finish the blocking check `customers_contract` on `bronze`: validate the Bronze
-   customers against the S8 contract (`validate_contract`) and return an `AssetCheckResult`.
+5. **(harder)** Finish the blocking contract check on `bronze` (`contract_check`): validate the
+   Bronze table against its S8 contract (`validate_contract`) and return an `AssetCheckResult`.
+   Dagster creates one such check per `contracts/*.yml` file, today `customers_contract`.
 
 Then run it:
 

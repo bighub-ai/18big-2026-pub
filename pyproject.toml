@@ -40,7 +40,6 @@ viz = ["streamlit>=1.36", "altair>=5.3"]
 
 # Opt-in labs (installed explicitly via `uv sync --group <name>`):
 serving = ["fastapi>=0.111", "uvicorn>=0.30"]   # optional HTTP serving API (session 12)
-streaming = ["confluent-kafka>=2.4"]            # Redpanda lab (with Docker, session 10)
 spark = ["pyspark>=3.5"]                        # isolated Spark lab (session 12)
 
 [tool.uv]
